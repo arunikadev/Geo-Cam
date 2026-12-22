@@ -1,0 +1,17 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# Vercel local metadata
+.vercel/
+
+# Environment & local overrides
+*.local
+.env
+.env.*
+
+# OS artifacts
+.DS_Store
+Thumbs.db
