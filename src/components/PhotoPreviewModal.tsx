@@ -1,15 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Check,
+  Cloud,
+  CloudOff,
   Download,
+  ExternalLink,
   Pencil,
   Share2,
   X,
 } from 'lucide-react';
-import type { AspectMode, CapturedPhotoRecord, StampConfig } from '../types/stamp';
+import type {
+  AspectMode,
+  CapturedPhotoRecord,
+  DriveSyncStatus,
+  StampConfig,
+} from '../types/stamp';
 import { renderStampedPhoto } from '../utils/stampRenderer';
 import { buildPhotoFilename, formatCoordinates, formatStampDate } from '../utils/formatters';
 import { savePhotoRecord } from '../utils/photoStore';
+import { uploadRecordToDrive } from '../utils/driveSync';
 import { EditStampDrawer } from './EditStampDrawer';
 
 export interface PreviewSession {
@@ -24,12 +33,18 @@ export interface PreviewSession {
 
 interface PhotoPreviewModalProps {
   session: PreviewSession | null;
+  deviceFolderName: string;
+  autoSyncEnabled: boolean;
+  driveConfigured: boolean;
   onClose: () => void;
   onHistoryChanged: () => void;
 }
 
 export function PhotoPreviewModal({
   session,
+  deviceFolderName,
+  autoSyncEnabled,
+  driveConfigured,
   onClose,
   onHistoryChanged,
 }: PhotoPreviewModalProps) {
@@ -41,26 +56,33 @@ export function PhotoPreviewModal({
   const [renderError, setRenderError] = useState<string | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [savedToHistory, setSavedToHistory] = useState(false);
+  const [driveStatus, setDriveStatus] = useState<DriveSyncStatus>('disabled');
+  const [driveFileUrl, setDriveFileUrl] = useState<string | undefined>(undefined);
+  const [driveMessage, setDriveMessage] = useState<string | null>(null);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
 
   const previewUrlRef = useRef<string | null>(null);
 
-  // Initialize config when a new preview session opens
   useEffect(() => {
     if (!session) {
       setStampConfig(null);
       setRenderedBlob(null);
       setThumbnailBlob(null);
       setSavedToHistory(false);
+      setDriveStatus('disabled');
+      setDriveFileUrl(undefined);
+      setDriveMessage(null);
       setFeedbackMsg(null);
       return;
     }
     setStampConfig(session.initialConfig);
     setSavedToHistory(false);
+    setDriveStatus('disabled');
+    setDriveFileUrl(undefined);
+    setDriveMessage(null);
     setFeedbackMsg(null);
   }, [session]);
 
-  // Render stamped JPEG from raw unstamped image whenever config updates
   useEffect(() => {
     if (!session || !stampConfig) return;
     let cancelled = false;
@@ -87,7 +109,7 @@ export function PhotoPreviewModal({
         setRenderedBlob(result.blob);
         setThumbnailBlob(result.thumbnailBlob);
 
-        // Auto-save to IndexedDB local gallery
+        const shouldUploadToDrive = autoSyncEnabled && driveConfigured;
         const filename = buildPhotoFilename(
           stampConfig.timestamp,
           stampConfig.timezoneOffsetMinutes
@@ -109,11 +131,35 @@ export function PhotoPreviewModal({
             stampConfig.language
           ),
           noteText: stampConfig.noteText,
+          driveStatus: shouldUploadToDrive ? 'pending' : 'disabled',
+          driveFolderName: deviceFolderName,
         };
         await savePhotoRecord(record);
-        if (!cancelled) {
-          setSavedToHistory(true);
+        if (cancelled) return;
+
+        setSavedToHistory(true);
+        onHistoryChanged();
+
+        if (shouldUploadToDrive) {
+          setDriveStatus('uploading');
+          setDriveMessage(`Mengunggah ke Google Drive (${deviceFolderName})...`);
+          const outcome = await uploadRecordToDrive(record, deviceFolderName);
+          if (cancelled) return;
+          setDriveStatus(outcome.status);
+          setDriveFileUrl(outcome.fileUrl);
+          if (outcome.ok) {
+            setDriveMessage(
+              `Tersimpan di Google Drive (${outcome.folderName || deviceFolderName})`
+            );
+          } else if (outcome.status === 'pending') {
+            setDriveMessage('Tersimpan lokal (antre upload ke Drive saat online)');
+          } else {
+            setDriveMessage(outcome.error || 'Gagal mengunggah ke Drive (tersimpan di lokal)');
+          }
           onHistoryChanged();
+        } else {
+          setDriveStatus('disabled');
+          setDriveMessage(null);
         }
       } catch (err) {
         if (!cancelled) {
@@ -133,9 +179,15 @@ export function PhotoPreviewModal({
     return () => {
       cancelled = true;
     };
-  }, [session, stampConfig, onHistoryChanged]);
+  }, [
+    session,
+    stampConfig,
+    autoSyncEnabled,
+    driveConfigured,
+    deviceFolderName,
+    onHistoryChanged,
+  ]);
 
-  // Cleanup object URL on unmount
   useEffect(() => {
     return () => {
       if (previewUrlRef.current) {
@@ -144,7 +196,6 @@ export function PhotoPreviewModal({
     };
   }, []);
 
-  // Close with Escape when Edit drawer is not open
   useEffect(() => {
     if (!session || isEditing) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -217,6 +268,9 @@ export function PhotoPreviewModal({
         stampConfig.language
       ),
       noteText: stampConfig.noteText,
+      driveStatus,
+      driveFileUrl,
+      driveFolderName: deviceFolderName,
     };
     await savePhotoRecord(record);
     setSavedToHistory(true);
@@ -231,7 +285,6 @@ export function PhotoPreviewModal({
       aria-label="Pratinjau Hasil Foto"
       className="fixed inset-0 z-40 flex flex-col bg-[#0b0d10] text-slate-100"
     >
-      {/* Top Bar */}
       <header className="safe-pt flex items-center justify-between border-b border-white/10 bg-[#14181f] px-4 py-3">
         <div className="min-w-0">
           <h2 className="truncate text-sm font-semibold text-white sm:text-base">
@@ -239,7 +292,7 @@ export function PhotoPreviewModal({
           </h2>
           <p className="truncate text-xs text-slate-400">
             {savedToHistory
-              ? 'Otomatis tersimpan di galeri riwayat perangkat'
+              ? 'Tersimpan otomatis di galeri riwayat perangkat'
               : 'Menyiapkan hasil foto...'}
           </p>
         </div>
@@ -264,14 +317,42 @@ export function PhotoPreviewModal({
         </div>
       </header>
 
-      {/* EXIF / Origin Status Banner */}
       {session.originBanner && (
         <div className="border-b border-white/10 bg-[#11161d] px-4 py-2 text-center text-xs text-slate-300">
           {session.originBanner}
         </div>
       )}
 
-      {/* Main Image Stage */}
+      {driveMessage && (
+        <div
+          className={`flex items-center justify-center gap-2 border-b border-white/10 px-4 py-1.5 text-center text-xs ${
+            driveStatus === 'synced'
+              ? 'bg-emerald-950/40 text-emerald-200'
+              : driveStatus === 'failed'
+                ? 'bg-red-950/40 text-red-200'
+                : 'bg-[#11161d] text-slate-200'
+          }`}
+        >
+          {driveStatus === 'failed' ? (
+            <CloudOff className="h-3.5 w-3.5 shrink-0" />
+          ) : (
+            <Cloud className="h-3.5 w-3.5 shrink-0" />
+          )}
+          <span>{driveMessage}</span>
+          {driveFileUrl && (
+            <a
+              href={driveFileUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 font-semibold underline hover:text-white"
+            >
+              Buka
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          )}
+        </div>
+      )}
+
       <div className="relative flex flex-1 items-center justify-center overflow-hidden bg-[#06080a] p-3 sm:p-6">
         {isRendering && !previewUrl && (
           <div className="flex flex-col items-center gap-3 text-center">
@@ -312,14 +393,12 @@ export function PhotoPreviewModal({
         )}
       </div>
 
-      {/* Feedback Toast */}
       {feedbackMsg && (
         <div className="border-t border-white/10 bg-[#11161d] px-4 py-2 text-center text-xs text-emerald-300">
           {feedbackMsg}
         </div>
       )}
 
-      {/* Action Deck */}
       <footer className="safe-pb border-t border-white/10 bg-[#14181f] px-4 py-3">
         <div className="mx-auto flex max-w-2xl flex-wrap items-center justify-between gap-2.5">
           <button
@@ -367,7 +446,6 @@ export function PhotoPreviewModal({
         </div>
       </footer>
 
-      {/* Re-edit Drawer scoped to this captured/uploaded photo */}
       <EditStampDrawer
         open={isEditing}
         config={stampConfig}

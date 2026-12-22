@@ -46,6 +46,46 @@ export async function savePhotoRecord(record: CapturedPhotoRecord): Promise<void
   }
 }
 
+export async function updatePhotoSyncState(
+  id: string,
+  patch: Partial<
+    Pick<
+      CapturedPhotoRecord,
+      'driveStatus' | 'driveFileUrl' | 'driveFolderName' | 'driveError'
+    >
+  >
+): Promise<CapturedPhotoRecord | null> {
+  try {
+    const db = await openDatabase();
+    const updated = await new Promise<CapturedPhotoRecord | null>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      const getReq = store.get(id);
+      getReq.onsuccess = () => {
+        const existing = getReq.result as CapturedPhotoRecord | undefined;
+        if (!existing) {
+          resolve(null);
+          return;
+        }
+        const merged: CapturedPhotoRecord = { ...existing, ...patch };
+        store.put(merged);
+        tx.oncomplete = () => resolve(merged);
+      };
+      getReq.onerror = () => reject(getReq.error ?? new Error('Gagal membaca foto'));
+      tx.onerror = () => reject(tx.error ?? new Error('Gagal memperbarui status sinkronisasi'));
+    });
+    db.close();
+    return updated;
+  } catch {
+    usingMemoryFallback = true;
+    const existing = memoryFallback.find((r) => r.id === id);
+    if (!existing) return null;
+    const merged: CapturedPhotoRecord = { ...existing, ...patch };
+    memoryFallback = memoryFallback.map((r) => (r.id === id ? merged : r));
+    return merged;
+  }
+}
+
 export async function listPhotoRecords(): Promise<CapturedPhotoRecord[]> {
   try {
     const db = await openDatabase();
@@ -61,6 +101,13 @@ export async function listPhotoRecords(): Promise<CapturedPhotoRecord[]> {
     usingMemoryFallback = true;
     return [...memoryFallback].sort((a, b) => b.createdAt - a.createdAt);
   }
+}
+
+export async function listPendingSyncRecords(): Promise<CapturedPhotoRecord[]> {
+  const all = await listPhotoRecords();
+  return all.filter(
+    (item) => item.driveStatus === 'pending' || item.driveStatus === 'failed'
+  );
 }
 
 export async function deletePhotoRecord(id: string): Promise<void> {

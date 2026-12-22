@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
+  Cloud,
+  CloudOff,
   Download,
   Image as ImageIcon,
   MapPin,
@@ -24,6 +26,15 @@ import { readPhotoExif } from './utils/exifReader';
 import { encodePlusCode, toShortPlusCode } from './utils/openLocationCode';
 import { reverseGeocode } from './utils/geocoding';
 import { listPhotoRecords } from './utils/photoStore';
+import {
+  enrichDeviceProfileModel,
+  getOrInitDeviceProfile,
+  resolveDeviceFolderName,
+  setDeviceAutoSync,
+  updateDeviceCustomName,
+  type DeviceProfile,
+} from './utils/deviceIdentity';
+import { fetchDriveConfigStatus, syncPendingQueue } from './utils/driveSync';
 import { StampPreviewOverlay } from './components/StampPreviewOverlay';
 import { EditStampDrawer } from './components/EditStampDrawer';
 import {
@@ -32,6 +43,7 @@ import {
 } from './components/PhotoPreviewModal';
 import { HistoryGalleryModal } from './components/HistoryGalleryModal';
 import { PwaInstallModal } from './components/PwaInstallModal';
+import { DriveSettingsModal } from './components/DriveSettingsModal';
 
 function createUniqueId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -78,11 +90,18 @@ export default function App() {
   const [isEditOpen, setIsEditOpen] = useState(false);
   const [isGalleryOpen, setIsGalleryOpen] = useState(false);
   const [isIosInstallOpen, setIsIosInstallOpen] = useState(false);
+  const [isDriveSettingsOpen, setIsDriveSettingsOpen] = useState(false);
   const [previewSession, setPreviewSession] = useState<PreviewSession | null>(null);
   const [isFlashing, setIsFlashing] = useState(false);
   const [isProcessingUpload, setIsProcessingUpload] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [historyPhotos, setHistoryPhotos] = useState<CapturedPhotoRecord[]>([]);
+
+  const [deviceProfile, setDeviceProfile] = useState<DeviceProfile>(() =>
+    getOrInitDeviceProfile()
+  );
+  const [driveConfigured, setDriveConfigured] = useState(false);
+  const [isSyncingQueue, setIsSyncingQueue] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -90,6 +109,23 @@ export default function App() {
   const geo = useGeolocation(language);
   const clock = useClock();
   const pwa = usePwaInstall();
+
+  const deviceFolderName = useMemo(
+    () => resolveDeviceFolderName(deviceProfile),
+    [deviceProfile]
+  );
+
+  const syncedCount = useMemo(
+    () => historyPhotos.filter((p) => p.driveStatus === 'synced').length,
+    [historyPhotos]
+  );
+  const pendingCount = useMemo(
+    () =>
+      historyPhotos.filter(
+        (p) => p.driveStatus === 'pending' || p.driveStatus === 'failed'
+      ).length,
+    [historyPhotos]
+  );
 
   const stampConfig: StampConfig = useMemo(
     () => ({
@@ -118,11 +154,52 @@ export default function App() {
     void listPhotoRecords().then(setHistoryPhotos);
   }, []);
 
+  const refreshDriveStatus = useCallback(async (force = false) => {
+    const ok = await fetchDriveConfigStatus(force);
+    setDriveConfigured(ok);
+    return ok;
+  }, []);
+
+  const runQueueSync = useCallback(async () => {
+    if (!deviceProfile.autoSyncEnabled) return;
+    setIsSyncingQueue(true);
+    try {
+      await syncPendingQueue(deviceFolderName, reloadHistory);
+    } finally {
+      setIsSyncingQueue(false);
+      reloadHistory();
+    }
+  }, [deviceFolderName, deviceProfile.autoSyncEnabled, reloadHistory]);
+
   useEffect(() => {
     reloadHistory();
-  }, [reloadHistory]);
+    void enrichDeviceProfileModel(deviceProfile).then((updated) => {
+      if (updated !== deviceProfile) {
+        setDeviceProfile(updated);
+      }
+    });
+    void refreshDriveStatus(false).then((configured) => {
+      if (configured && deviceProfile.autoSyncEnabled && navigator.onLine) {
+        void runQueueSync();
+      }
+    });
+    // Run once on initial mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  // Latest gallery thumbnail URL for bottom-left button
+  // Automatically sync pending offline queue when connection returns
+  useEffect(() => {
+    if (pwa.isOnline && driveConfigured && deviceProfile.autoSyncEnabled && pendingCount > 0) {
+      void runQueueSync();
+    }
+  }, [
+    pwa.isOnline,
+    driveConfigured,
+    deviceProfile.autoSyncEnabled,
+    pendingCount,
+    runQueueSync,
+  ]);
+
   const latestThumbUrl = useMemo(() => {
     const latest = historyPhotos[0];
     if (!latest) return null;
@@ -142,7 +219,6 @@ export default function App() {
     setIsFlashing(true);
     window.setTimeout(() => setIsFlashing(false), 200);
 
-    // Freeze current video frame onto an ImageBitmap/Image so user can re-edit stamp later cleanly
     const frameCanvas = document.createElement('canvas');
     frameCanvas.width = video.videoWidth;
     frameCanvas.height = video.videoHeight;
@@ -166,7 +242,7 @@ export default function App() {
     setPreviewSession({
       id: createUniqueId(),
       rawSource,
-      mirrorHorizontal: camera.facingMode === 'user',
+      mirrorHorizontal: camera.actualFacing === 'user',
       aspectMode,
       initialConfig: {
         ...stampConfig,
@@ -175,13 +251,20 @@ export default function App() {
       originBanner: null,
       sourceKind: 'camera',
     });
-  }, [camera.videoRef, camera.status, camera.facingMode, aspectMode, stampConfig, clock.isManualTime, clock.timestamp]);
+  }, [
+    camera.videoRef,
+    camera.status,
+    camera.actualFacing,
+    aspectMode,
+    stampConfig,
+    clock.isManualTime,
+    clock.timestamp,
+  ]);
 
-  // Keyboard shortcut: Space to capture when no dialog is open
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code !== 'Space') return;
-      if (isEditOpen || isGalleryOpen || previewSession) return;
+      if (isEditOpen || isGalleryOpen || isDriveSettingsOpen || previewSession) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') {
         return;
@@ -193,11 +276,17 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [camera.status, handleCapturePhoto, isEditOpen, isGalleryOpen, previewSession]);
+  }, [
+    camera.status,
+    handleCapturePhoto,
+    isDriveSettingsOpen,
+    isEditOpen,
+    isGalleryOpen,
+    previewSession,
+  ]);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    // Reset input so selecting the same file again still triggers onChange
     e.target.value = '';
     if (!file) return;
 
@@ -309,7 +398,6 @@ export default function App() {
 
   return (
     <div className="flex h-dvh w-full flex-col overflow-hidden bg-[#0b0d10] text-slate-50">
-      {/* Hidden Gallery Upload Input */}
       <input
         ref={fileInputRef}
         type="file"
@@ -325,7 +413,7 @@ export default function App() {
           type="button"
           onClick={() => setIsEditOpen(true)}
           title={geo.gpsError ?? 'Ketuk untuk ubah lokasi & waktu'}
-          className="inline-flex min-h-[44px] max-w-[54%] items-center gap-2 rounded-lg border border-white/12 bg-[#0b0d10] px-3 text-left text-xs font-medium text-slate-100 transition-colors hover:border-emerald-500/50 sm:text-sm"
+          className="inline-flex min-h-[44px] min-w-0 flex-1 items-center gap-2 rounded-lg border border-white/12 bg-[#0b0d10] px-3 text-left text-xs font-medium text-slate-100 transition-colors hover:border-emerald-500/50 sm:max-w-[320px] sm:text-sm"
         >
           <span
             aria-hidden="true"
@@ -334,7 +422,7 @@ export default function App() {
           <span className="truncate">{gpsStatusMeta.label}</span>
         </button>
 
-        <div className="flex items-center gap-1.5 sm:gap-2">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           {!pwa.isInstalled && (pwa.canInstall || pwa.isIosGuideAvailable) && (
             <button
               type="button"
@@ -347,12 +435,37 @@ export default function App() {
               }}
               aria-label="Install aplikasi ke layar utama"
               title="Install GPS Map Camera sebagai aplikasi"
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-emerald-500 px-3 text-xs font-semibold text-slate-950 transition-colors hover:bg-emerald-400"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-emerald-500 px-2.5 text-xs font-semibold text-slate-950 transition-colors hover:bg-emerald-400 sm:px-3"
             >
               <Download className="h-3.5 w-3.5" />
               <span>Install</span>
             </button>
           )}
+
+          {/* Google Drive Backup & Device Folder Button */}
+          <button
+            type="button"
+            onClick={() => setIsDriveSettingsOpen(true)}
+            aria-label="Pengaturan backup Google Drive dan nama perangkat"
+            title={`Backup Google Drive (Folder: ${deviceFolderName})`}
+            className={`relative inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors hover:bg-white/10 ${
+              driveConfigured && deviceProfile.autoSyncEnabled
+                ? 'border-emerald-500/40 bg-emerald-950/35 text-emerald-300'
+                : 'border-white/12 bg-[#0b0d10] text-slate-300'
+            }`}
+          >
+            {driveConfigured && deviceProfile.autoSyncEnabled ? (
+              <Cloud className="h-4 w-4 shrink-0" />
+            ) : (
+              <CloudOff className="h-4 w-4 shrink-0" />
+            )}
+            <span className="hidden md:inline">Drive</span>
+            {pendingCount > 0 && (
+              <span className="absolute -top-1 -right-1 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-400 px-1 text-[10px] font-bold text-slate-950">
+                {pendingCount}
+              </span>
+            )}
+          </button>
 
           <button
             type="button"
@@ -373,27 +486,9 @@ export default function App() {
           >
             {aspectMode === 'full' ? 'Penuh' : aspectMode}
           </button>
-
-          {camera.status === 'ready' && (
-            <button
-              type="button"
-              onClick={camera.toggleFacingMode}
-              disabled={!camera.hasMultipleCameras}
-              aria-label="Putar kamera depan atau belakang"
-              title={
-                camera.hasMultipleCameras
-                  ? 'Ganti kamera depan / belakang'
-                  : 'Hanya 1 kamera terdeteksi'
-              }
-              className="inline-flex h-11 w-11 items-center justify-center rounded-lg border border-white/12 bg-[#0b0d10] text-slate-200 transition-colors hover:bg-white/10 disabled:opacity-40"
-            >
-              <SwitchCamera className="h-5 w-5" />
-            </button>
-          )}
         </div>
       </header>
 
-      {/* Offline Status Strip */}
       {!pwa.isOnline && (
         <div className="flex items-center justify-center gap-2 border-b border-amber-500/30 bg-amber-950/60 px-4 py-1.5 text-center text-xs text-amber-100">
           <WifiOff className="h-3.5 w-3.5 shrink-0" />
@@ -401,7 +496,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Optional Upload Error Strip */}
       {uploadError && (
         <div className="flex items-center justify-between gap-3 border-b border-red-500/30 bg-red-950/60 px-4 py-2 text-xs text-red-100">
           <span>{uploadError}</span>
@@ -420,18 +514,46 @@ export default function App() {
         <div
           className={`relative flex items-center justify-center overflow-hidden bg-[#06080a] ${viewfinderFrameClass}`}
         >
-          {/* Live Camera Stream */}
           <video
             ref={camera.videoRef}
             autoPlay
             playsInline
             muted
             className={`h-full w-full object-cover ${
-              camera.facingMode === 'user' ? '-scale-x-100' : ''
+              camera.actualFacing === 'user' ? '-scale-x-100' : ''
             } ${camera.status === 'ready' ? 'opacity-100' : 'opacity-0'}`}
           />
 
-          {/* Camera Starting State */}
+          {/* Dedicated Always-Visible Floating Camera Flip Button (Front / Rear) */}
+          {(camera.status === 'ready' || camera.isSwitching) && (
+            <button
+              type="button"
+              onClick={camera.toggleFacingMode}
+              disabled={camera.isSwitching}
+              aria-label={
+                camera.actualFacing === 'user'
+                  ? 'Putar ke kamera belakang'
+                  : 'Putar ke kamera depan'
+              }
+              title="Putar kamera depan / belakang"
+              className="absolute top-3 right-3 z-20 inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-white/25 bg-[#0b0d10]/78 px-3.5 text-xs font-medium text-white transition-colors hover:bg-[#14181f] active:scale-95 disabled:opacity-60"
+            >
+              <SwitchCamera
+                className={`h-4 w-4 ${camera.isSwitching ? 'animate-spin' : ''}`}
+              />
+              <span>{camera.actualFacing === 'user' ? 'Depan' : 'Belakang'}</span>
+            </button>
+          )}
+
+          {/* Transient Switch Notice (e.g. single-camera desktop) */}
+          {camera.switchNotice && (
+            <div className="pointer-events-none absolute top-16 right-3 left-3 z-20 flex justify-center">
+              <div className="rounded-lg border border-white/15 bg-[#0b0d10]/88 px-3 py-1.5 text-xs text-slate-100">
+                {camera.switchNotice}
+              </div>
+            </div>
+          )}
+
           {camera.status === 'starting' && (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center">
               <div className="h-9 w-9 animate-spin rounded-full border-2 border-slate-700 border-t-emerald-400" />
@@ -444,7 +566,6 @@ export default function App() {
             </div>
           )}
 
-          {/* Camera Unavailable / Permission Denied Fallback State */}
           {camera.status === 'error' && (
             <div className="absolute inset-0 flex flex-col items-center justify-center p-5 pb-44 text-center sm:pb-52">
               <div className="max-w-md rounded-2xl border border-white/12 bg-[#14181f] p-5">
@@ -479,7 +600,6 @@ export default function App() {
             </div>
           )}
 
-          {/* Single-shot Shutter Flash Overlay */}
           {isFlashing && (
             <div
               aria-hidden="true"
@@ -487,7 +607,6 @@ export default function App() {
             />
           )}
 
-          {/* Upload Processing Indicator */}
           {isProcessingUpload && (
             <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/70">
               <div className="flex items-center gap-3 rounded-xl border border-white/15 bg-[#14181f] px-4 py-3 text-sm text-white">
@@ -497,7 +616,6 @@ export default function App() {
             </div>
           )}
 
-          {/* Live WYSIWYG GPS Map Camera Stamp Overlay */}
           <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 mx-auto max-w-4xl">
             <StampPreviewOverlay
               config={stampConfig}
@@ -511,7 +629,6 @@ export default function App() {
       {/* Bottom Camera Control Deck */}
       <footer className="safe-pb z-20 shrink-0 border-t border-white/10 bg-[#14181f] px-4 pt-3">
         <div className="mx-auto flex max-w-xl items-center justify-between gap-3">
-          {/* Left: Local History Gallery Button */}
           <button
             type="button"
             onClick={() => setIsGalleryOpen(true)}
@@ -534,7 +651,6 @@ export default function App() {
             )}
           </button>
 
-          {/* Edit Stamp Quick Button */}
           <button
             type="button"
             onClick={() => setIsEditOpen(true)}
@@ -546,7 +662,6 @@ export default function App() {
             <span className="hidden sm:inline">Edit Stamp</span>
           </button>
 
-          {/* Center: Tactile Shutter Button */}
           <button
             type="button"
             onClick={() => void handleCapturePhoto()}
@@ -562,7 +677,6 @@ export default function App() {
             <span className="h-full w-full rounded-full bg-white transition-colors group-hover:bg-slate-100 group-disabled:bg-slate-600" />
           </button>
 
-          {/* Refresh GPS Button */}
           <button
             type="button"
             onClick={() => {
@@ -584,7 +698,6 @@ export default function App() {
             <span className="hidden sm:inline">Lokasi</span>
           </button>
 
-          {/* Right: Upload Photo from Gallery */}
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
@@ -598,7 +711,6 @@ export default function App() {
         </div>
       </footer>
 
-      {/* Live Camera Stamp Editor Drawer */}
       <EditStampDrawer
         open={isEditOpen}
         config={stampConfig}
@@ -620,22 +732,44 @@ export default function App() {
         }}
       />
 
-      {/* Post-Capture / Uploaded Photo Preview Modal */}
       <PhotoPreviewModal
         session={previewSession}
+        deviceFolderName={deviceFolderName}
+        autoSyncEnabled={deviceProfile.autoSyncEnabled}
+        driveConfigured={driveConfigured}
         onClose={() => setPreviewSession(null)}
         onHistoryChanged={reloadHistory}
       />
 
-      {/* Local Browser IndexedDB History Gallery */}
       <HistoryGalleryModal
         open={isGalleryOpen}
         photos={historyPhotos}
+        driveConfigured={driveConfigured}
+        isSyncingNow={isSyncingQueue}
+        onSyncNow={() => void runQueueSync()}
         onClose={() => setIsGalleryOpen(false)}
         onHistoryChanged={reloadHistory}
       />
 
-      {/* iOS Safari Add to Home Screen Guide */}
+      <DriveSettingsModal
+        open={isDriveSettingsOpen}
+        profile={deviceProfile}
+        driveConfigured={driveConfigured}
+        isOnline={pwa.isOnline}
+        syncedCount={syncedCount}
+        pendingCount={pendingCount}
+        isSyncingNow={isSyncingQueue}
+        onClose={() => setIsDriveSettingsOpen(false)}
+        onSaveCustomName={(customName) => {
+          setDeviceProfile((prev) => updateDeviceCustomName(prev, customName));
+        }}
+        onToggleAutoSync={(enabled) => {
+          setDeviceProfile((prev) => setDeviceAutoSync(prev, enabled));
+        }}
+        onSyncNow={() => void runQueueSync()}
+        onRefreshStatus={() => void refreshDriveStatus(true)}
+      />
+
       <PwaInstallModal
         open={isIosInstallOpen}
         onClose={() => setIsIosInstallOpen(false)}

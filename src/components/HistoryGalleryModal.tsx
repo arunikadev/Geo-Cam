@@ -1,8 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  Cloud,
+  CloudOff,
   Download,
+  ExternalLink,
   Image as ImageIcon,
+  RefreshCw,
   Share2,
   Trash2,
   X,
@@ -17,13 +21,47 @@ import {
 interface HistoryGalleryModalProps {
   open: boolean;
   photos: CapturedPhotoRecord[];
+  driveConfigured: boolean;
+  isSyncingNow: boolean;
+  onSyncNow: () => void;
   onClose: () => void;
   onHistoryChanged: () => void;
+}
+
+function renderSyncBadge(item: CapturedPhotoRecord) {
+  if (item.driveStatus === 'synced') {
+    return (
+      <span className="inline-flex items-center gap-1 rounded bg-emerald-950/90 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300 ring-1 ring-emerald-500/30">
+        <Cloud className="h-2.5 w-2.5" />
+        Drive
+      </span>
+    );
+  }
+  if (item.driveStatus === 'pending' || item.driveStatus === 'uploading') {
+    return (
+      <span className="inline-flex items-center gap-1 rounded bg-amber-950/90 px-1.5 py-0.5 text-[10px] font-medium text-amber-200 ring-1 ring-amber-500/30">
+        <RefreshCw className="h-2.5 w-2.5" />
+        Antre
+      </span>
+    );
+  }
+  if (item.driveStatus === 'failed') {
+    return (
+      <span className="inline-flex items-center gap-1 rounded bg-red-950/90 px-1.5 py-0.5 text-[10px] font-medium text-red-200 ring-1 ring-red-500/30">
+        <CloudOff className="h-2.5 w-2.5" />
+        Gagal
+      </span>
+    );
+  }
+  return null;
 }
 
 export function HistoryGalleryModal({
   open,
   photos,
+  driveConfigured,
+  isSyncingNow,
+  onSyncNow,
   onClose,
   onHistoryChanged,
 }: HistoryGalleryModalProps) {
@@ -36,7 +74,14 @@ export function HistoryGalleryModal({
     [photos, selectedId]
   );
 
-  // Build & cleanly revoke thumbnail URLs
+  const pendingCount = useMemo(
+    () =>
+      photos.filter(
+        (p) => p.driveStatus === 'pending' || p.driveStatus === 'failed'
+      ).length,
+    [photos]
+  );
+
   const thumbnailMap = useMemo(() => {
     const map = new Map<string, string>();
     for (const item of photos) {
@@ -140,8 +185,7 @@ export function HistoryGalleryModal({
       aria-label="Galeri Riwayat Foto Lokal"
       className="fixed inset-0 z-40 flex flex-col bg-[#0b0d10] text-slate-100"
     >
-      {/* Header */}
-      <header className="safe-pt flex items-center justify-between border-b border-white/10 bg-[#14181f] px-4 py-3">
+      <header className="safe-pt flex items-center justify-between gap-2 border-b border-white/10 bg-[#14181f] px-4 py-3">
         {selectedPhoto ? (
           <div className="flex min-w-0 items-center gap-2">
             <button
@@ -160,19 +204,31 @@ export function HistoryGalleryModal({
             </div>
           </div>
         ) : (
-          <div>
+          <div className="min-w-0">
             <h2 className="text-base font-semibold text-white">
               Galeri Riwayat ({photos.length})
             </h2>
-            <p className="text-xs text-slate-400">
+            <p className="truncate text-xs text-slate-400">
               {isUsingMemoryFallback()
                 ? 'Mode privat aktif: foto hanya tersimpan selama tab terbuka'
-                : 'Tersimpan lokal di perangkat Anda, tidak dikirim ke server'}
+                : 'Tersimpan lokal di perangkat Anda'}
             </p>
           </div>
         )}
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
+          {!selectedPhoto && driveConfigured && pendingCount > 0 && (
+            <button
+              type="button"
+              onClick={onSyncNow}
+              disabled={isSyncingNow}
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-950/40 px-3 text-xs font-medium text-emerald-200 hover:bg-emerald-900/50 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isSyncingNow ? 'animate-spin' : ''}`} />
+              <span>Sinkronkan ({pendingCount})</span>
+            </button>
+          )}
+
           {!selectedPhoto && photos.length > 0 && (
             confirmClearAll ? (
               <div className="flex items-center gap-1.5">
@@ -214,7 +270,6 @@ export function HistoryGalleryModal({
         </div>
       </header>
 
-      {/* Content */}
       {selectedPhoto && fullImageUrl ? (
         <>
           <div className="flex flex-1 items-center justify-center overflow-hidden bg-[#06080a] p-3 sm:p-6">
@@ -224,6 +279,27 @@ export function HistoryGalleryModal({
               className="max-h-full max-w-full rounded-lg object-contain"
             />
           </div>
+
+          {selectedPhoto.driveFileUrl && (
+            <div className="flex items-center justify-center gap-2 border-t border-white/10 bg-emerald-950/30 px-4 py-2 text-xs text-emerald-200">
+              <Cloud className="h-3.5 w-3.5" />
+              <span>
+                Tersimpan di Google Drive
+                {selectedPhoto.driveFolderName
+                  ? ` (${selectedPhoto.driveFolderName})`
+                  : ''}
+              </span>
+              <a
+                href={selectedPhoto.driveFileUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-semibold underline hover:text-white"
+              >
+                Buka di Drive
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            </div>
+          )}
 
           {statusMessage && (
             <div className="border-t border-white/10 bg-[#11161d] px-4 py-2 text-center text-xs text-emerald-300">
@@ -288,6 +364,7 @@ export function HistoryGalleryModal({
             <div className="mx-auto grid max-w-5xl grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
               {photos.map((item) => {
                 const thumbUrl = thumbnailMap.get(item.id);
+                const syncBadge = renderSyncBadge(item);
                 return (
                   <article
                     key={item.id}
@@ -296,7 +373,7 @@ export function HistoryGalleryModal({
                     <button
                       type="button"
                       onClick={() => setSelectedId(item.id)}
-                      className="block aspect-[4/3] w-full overflow-hidden bg-black text-left"
+                      className="relative block aspect-[4/3] w-full overflow-hidden bg-black text-left"
                     >
                       {thumbUrl && (
                         <img
@@ -304,6 +381,9 @@ export function HistoryGalleryModal({
                           alt={item.headline}
                           className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
                         />
+                      )}
+                      {syncBadge && (
+                        <div className="absolute top-1.5 right-1.5">{syncBadge}</div>
                       )}
                     </button>
                     <div className="p-2.5">

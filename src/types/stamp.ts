@@ -4,6 +4,8 @@ export type LocationSource = 'gps' | 'exif' | 'manual' | 'default';
 
 export type AspectMode = 'full' | '4:3' | '16:9';
 
+export type DriveSyncStatus = 'pending' | 'uploading' | 'synced' | 'failed' | 'disabled';
+
 export interface LocationData {
   lat: number;
   lng: number;
@@ -38,6 +40,10 @@ export interface CapturedPhotoRecord {
   coordinatesText: string;
   dateText: string;
   noteText: string;
+  driveStatus?: DriveSyncStatus;
+  driveFileUrl?: string;
+  driveFolderName?: string;
+  driveError?: string;
 }
 
 export interface SearchLocationResult {
