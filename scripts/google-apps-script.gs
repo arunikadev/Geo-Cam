@@ -15,8 +15,8 @@
  *    - GDRIVE_SECRET      = <samakan dengan SHARED_SECRET, atau kosongkan jika tidak dipakai>
  */
 
-const ROOT_FOLDER_ID = 'PASTE_FOLDER_ID_GOOGLE_DRIVE_ANDA_DISINI';
-const SHARED_SECRET = '';
+const ROOT_FOLDER_ID = '1NJaRq36co6C2WjtZZJ7L7Mt83wMtdLAX';
+const SHARED_SECRET = 'akusayangzalsa';
 
 function doPost(e) {
   try {
