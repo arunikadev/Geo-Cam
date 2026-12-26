@@ -4,6 +4,7 @@ import {
   Clock,
   Crosshair,
   Layers,
+  Lock,
   MapPin,
   RotateCcw,
   Search,
@@ -36,6 +37,7 @@ interface EditStampDrawerProps {
     language: StampLanguage;
   }) => void;
   onResetToLiveGps?: () => void;
+  onLogout?: () => void;
 }
 
 type DrawerTab = 'location' | 'time_text';
@@ -64,6 +66,7 @@ export function EditStampDrawer({
   onClose,
   onApply,
   onResetToLiveGps,
+  onLogout,
 }: EditStampDrawerProps) {
   const [activeTab, setActiveTab] = useState<DrawerTab>('location');
   const [mapLayer, setMapLayer] = useState<MapLayerType>('satellite');
@@ -749,21 +752,35 @@ export function EditStampDrawer({
         </div>
 
         {/* Footer Actions */}
-        <div className="safe-pb flex items-center justify-end gap-2.5 border-t border-white/10 bg-[#0f1319] px-4 py-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="min-h-[44px] rounded-lg border border-white/12 px-4 text-sm font-medium text-slate-200 transition-colors hover:bg-white/10"
-          >
-            Batal
-          </button>
-          <button
-            type="button"
-            onClick={handleSave}
-            className="min-h-[44px] rounded-lg bg-emerald-500 px-5 text-sm font-semibold text-slate-950 transition-colors hover:bg-emerald-400"
-          >
-            Terapkan Stamp
-          </button>
+        <div className="safe-pb flex items-center justify-between gap-2.5 border-t border-white/10 bg-[#0f1319] px-4 py-3">
+          {onLogout ? (
+            <button
+              type="button"
+              onClick={onLogout}
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-white/12 px-3 text-xs font-medium text-slate-300 transition-colors hover:border-red-500/40 hover:bg-red-950/40 hover:text-red-200"
+            >
+              <Lock className="h-3.5 w-3.5" />
+              Kunci Edit
+            </button>
+          ) : (
+            <span />
+          )}
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[44px] rounded-lg border border-white/12 px-4 text-sm font-medium text-slate-200 transition-colors hover:bg-white/10"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              onClick={handleSave}
+              className="min-h-[44px] rounded-lg bg-emerald-500 px-5 text-sm font-semibold text-slate-950 transition-colors hover:bg-emerald-400"
+            >
+              Terapkan Stamp
+            </button>
+          </div>
         </div>
       </div>
     </div>

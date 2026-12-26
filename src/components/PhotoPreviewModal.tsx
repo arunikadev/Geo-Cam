@@ -36,6 +36,7 @@ interface PhotoPreviewModalProps {
   deviceFolderName: string;
   autoSyncEnabled: boolean;
   driveConfigured: boolean;
+  canEditStamp: boolean;
   onClose: () => void;
   onHistoryChanged: () => void;
 }
@@ -45,6 +46,7 @@ export function PhotoPreviewModal({
   deviceFolderName,
   autoSyncEnabled,
   driveConfigured,
+  canEditStamp,
   onClose,
   onHistoryChanged,
 }: PhotoPreviewModalProps) {
@@ -298,14 +300,16 @@ export function PhotoPreviewModal({
         </div>
 
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setIsEditing(true)}
-            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-white/15 bg-[#1e2631] px-3 text-xs font-medium text-white transition-colors hover:bg-[#283241] sm:text-sm"
-          >
-            <Pencil className="h-4 w-4" />
-            Edit Stamp
-          </button>
+          {canEditStamp && (
+            <button
+              type="button"
+              onClick={() => setIsEditing(true)}
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-white/15 bg-[#1e2631] px-3 text-xs font-medium text-white transition-colors hover:bg-[#283241] sm:text-sm"
+            >
+              <Pencil className="h-4 w-4" />
+              Edit Stamp
+            </button>
+          )}
           <button
             type="button"
             onClick={onClose}
@@ -446,29 +450,31 @@ export function PhotoPreviewModal({
         </div>
       </footer>
 
-      <EditStampDrawer
-        open={isEditing}
-        config={stampConfig}
-        allowResetLiveGps={false}
-        onClose={() => setIsEditing(false)}
-        onApply={(next) => {
-          setStampConfig((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  location: next.location,
-                  isManualLocation: next.isManualLocation,
-                  timestamp: next.timestamp,
-                  timezoneOffsetMinutes: next.timezoneOffsetMinutes,
-                  isManualTime: next.isManualTime,
-                  badgeText: next.badgeText,
-                  noteText: next.noteText,
-                  language: next.language,
-                }
-              : prev
-          );
-        }}
-      />
+      {canEditStamp && (
+        <EditStampDrawer
+          open={isEditing}
+          config={stampConfig}
+          allowResetLiveGps={false}
+          onClose={() => setIsEditing(false)}
+          onApply={(next) => {
+            setStampConfig((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    location: next.location,
+                    isManualLocation: next.isManualLocation,
+                    timestamp: next.timestamp,
+                    timezoneOffsetMinutes: next.timezoneOffsetMinutes,
+                    isManualTime: next.isManualTime,
+                    badgeText: next.badgeText,
+                    noteText: next.noteText,
+                    language: next.language,
+                  }
+                : prev
+            );
+          }}
+        />
+      )}
     </div>
   );
 }

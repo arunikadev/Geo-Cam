@@ -38,6 +38,7 @@ Seluruh URL webhook dan kunci rahasia disimpan di **Vercel Environment Variables
 5. Salin **Web App URL** (akhiran `/exec`), lalu masukkan ke **Vercel Project Settings -> Environment Variables**:
    - `GDRIVE_WEBHOOK_URL` = Web App URL `/exec` Anda
    - `GDRIVE_SECRET` = samakan dengan `SHARED_SECRET` (opsional)
+   - `EDIT_STAMP_PASSWORD` = sandi akses untuk membuka fitur **Edit Stamp** (sesi berlaku 7 hari lewat cookie `HttpOnly`; fitur disembunyikan bagi pengguna yang belum login)
 6. Redeploy di Vercel. Setelah aktif, ikon **Drive** pada aplikasi otomatis berubah hijau dan setiap foto baru akan langsung masuk ke subfolder perangkat masing-masing.
 
 ## Teknologi & Layanan Gratis

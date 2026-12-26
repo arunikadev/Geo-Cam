@@ -22,6 +22,7 @@ import { useCamera } from './hooks/useCamera';
 import { useGeolocation } from './hooks/useGeolocation';
 import { useClock } from './hooks/useClock';
 import { usePwaInstall } from './hooks/usePwaInstall';
+import { useEditAuth } from './hooks/useEditAuth';
 import { readPhotoExif } from './utils/exifReader';
 import { encodePlusCode, toShortPlusCode } from './utils/openLocationCode';
 import { reverseGeocode } from './utils/geocoding';
@@ -44,6 +45,7 @@ import {
 import { HistoryGalleryModal } from './components/HistoryGalleryModal';
 import { PwaInstallModal } from './components/PwaInstallModal';
 import { DriveSettingsModal } from './components/DriveSettingsModal';
+import { EditLoginModal } from './components/EditLoginModal';
 
 function createUniqueId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -88,6 +90,7 @@ export default function App() {
   const [aspectMode, setAspectMode] = useState<AspectMode>('full');
 
   const [isEditOpen, setIsEditOpen] = useState(false);
+  const [isLoginOpen, setIsLoginOpen] = useState(false);
   const [isGalleryOpen, setIsGalleryOpen] = useState(false);
   const [isIosInstallOpen, setIsIosInstallOpen] = useState(false);
   const [isDriveSettingsOpen, setIsDriveSettingsOpen] = useState(false);
@@ -104,11 +107,13 @@ export default function App() {
   const [isSyncingQueue, setIsSyncingQueue] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const secretTapRef = useRef<{ count: number; lastTs: number }>({ count: 0, lastTs: 0 });
 
   const camera = useCamera();
   const geo = useGeolocation(language);
   const clock = useClock();
   const pwa = usePwaInstall();
+  const editAuth = useEditAuth();
 
   const deviceFolderName = useMemo(
     () => resolveDeviceFolderName(deviceProfile),
@@ -261,10 +266,26 @@ export default function App() {
     clock.timestamp,
   ]);
 
+  // Support discreet direct URL entry (?admin or #admin) without showing any visible login button
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const wantsAdmin = params.has('admin') || window.location.hash === '#admin';
+    if (!wantsAdmin) return;
+    if (!editAuth.canEdit) {
+      setIsLoginOpen(true);
+    }
+    params.delete('admin');
+    const cleanQuery = params.toString();
+    const cleanUrl = `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ''}`;
+    window.history.replaceState({}, '', cleanUrl);
+    // Only inspect URL once on mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code !== 'Space') return;
-      if (isEditOpen || isGalleryOpen || isDriveSettingsOpen || previewSession) return;
+      if (isEditOpen || isLoginOpen || isGalleryOpen || isDriveSettingsOpen || previewSession) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') {
         return;
@@ -282,6 +303,7 @@ export default function App() {
     isDriveSettingsOpen,
     isEditOpen,
     isGalleryOpen,
+    isLoginOpen,
     previewSession,
   ]);
 
@@ -326,17 +348,21 @@ export default function App() {
         uploadTimestamp = exif.timestamp;
       }
 
-      let originBanner =
-        'Foto tidak memiliki data EXIF GPS/waktu. Memakai lokasi & waktu saat ini (ketuk Edit Stamp untuk mengubah).';
+      let originBanner = editAuth.canEdit
+        ? 'Foto tidak memiliki data EXIF GPS/waktu. Memakai lokasi & waktu saat ini (ketuk Edit Stamp untuk mengubah).'
+        : 'Foto tidak memiliki data EXIF GPS/waktu. Memakai lokasi & waktu saat ini.';
       if (hasExifLocation && hasExifTime) {
-        originBanner =
-          'Lokasi dan waktu diambil otomatis dari EXIF foto. Anda tetap dapat mengubahnya melalui Edit Stamp.';
+        originBanner = editAuth.canEdit
+          ? 'Lokasi dan waktu diambil otomatis dari EXIF foto. Anda tetap dapat mengubahnya melalui Edit Stamp.'
+          : 'Lokasi dan waktu diambil otomatis dari EXIF foto.';
       } else if (hasExifLocation) {
-        originBanner =
-          'Lokasi diambil dari EXIF foto; waktu memakai jam saat ini. Ketuk Edit Stamp jika ingin disesuaikan.';
+        originBanner = editAuth.canEdit
+          ? 'Lokasi diambil dari EXIF foto; waktu memakai jam saat ini. Ketuk Edit Stamp jika ingin disesuaikan.'
+          : 'Lokasi diambil dari EXIF foto; waktu memakai jam saat ini.';
       } else if (hasExifTime) {
-        originBanner =
-          'Waktu diambil dari EXIF foto; lokasi memakai GPS/pengaturan saat ini. Ketuk Edit Stamp jika ingin disesuaikan.';
+        originBanner = editAuth.canEdit
+          ? 'Waktu diambil dari EXIF foto; lokasi memakai GPS/pengaturan saat ini. Ketuk Edit Stamp jika ingin disesuaikan.'
+          : 'Waktu diambil dari EXIF foto; lokasi memakai GPS saat ini.';
       }
 
       setPreviewSession({
@@ -380,7 +406,7 @@ export default function App() {
     if (geo.gpsStatus === 'error') {
       return {
         dotClass: 'bg-red-400',
-        label: 'GPS Mati (Atur Manual)',
+        label: editAuth.canEdit ? 'GPS Mati (Atur Manual)' : 'GPS Tidak Aktif',
       };
     }
     return {
@@ -411,8 +437,30 @@ export default function App() {
       <header className="safe-pt z-20 flex shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-[#14181f] px-3 py-2 sm:px-4">
         <button
           type="button"
-          onClick={() => setIsEditOpen(true)}
-          title={geo.gpsError ?? 'Ketuk untuk ubah lokasi & waktu'}
+          onClick={() => {
+            if (editAuth.canEdit) {
+              setIsEditOpen(true);
+              return;
+            }
+            const now = Date.now();
+            if (now - secretTapRef.current.lastTs <= 1200) {
+              secretTapRef.current.count += 1;
+            } else {
+              secretTapRef.current.count = 1;
+            }
+            secretTapRef.current.lastTs = now;
+            if (secretTapRef.current.count >= 3) {
+              secretTapRef.current.count = 0;
+              setIsLoginOpen(true);
+            } else {
+              geo.refreshGps();
+            }
+          }}
+          title={
+            editAuth.canEdit
+              ? geo.gpsError ?? 'Ketuk untuk ubah lokasi & waktu'
+              : geo.gpsError ?? 'Status GPS saat ini'
+          }
           className="inline-flex min-h-[44px] min-w-0 flex-1 items-center gap-2 rounded-lg border border-white/12 bg-[#0b0d10] px-3 text-left text-xs font-medium text-slate-100 transition-colors hover:border-emerald-500/50 sm:max-w-[320px] sm:text-sm"
         >
           <span
@@ -620,7 +668,8 @@ export default function App() {
             <StampPreviewOverlay
               config={stampConfig}
               isGeocoding={geo.isGeocoding}
-              onEditClick={() => setIsEditOpen(true)}
+              canEdit={editAuth.canEdit}
+              onEditClick={editAuth.canEdit ? () => setIsEditOpen(true) : undefined}
             />
           </div>
         </div>
@@ -628,40 +677,46 @@ export default function App() {
 
       {/* Bottom Camera Control Deck */}
       <footer className="safe-pb z-20 shrink-0 border-t border-white/10 bg-[#14181f] px-4 pt-3">
-        <div className="mx-auto flex max-w-xl items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={() => setIsGalleryOpen(true)}
-            aria-label={`Buka galeri riwayat (${historyPhotos.length} foto)`}
-            className="relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/15 bg-[#0b0d10] text-slate-200 transition-colors hover:border-white/35"
-          >
-            {latestThumbUrl ? (
-              <img
-                src={latestThumbUrl}
-                alt="Foto terakhir"
-                className="h-full w-full object-cover"
-              />
-            ) : (
-              <ImageIcon className="h-5 w-5 text-slate-400" />
-            )}
-            {historyPhotos.length > 0 && (
-              <span className="absolute right-0.5 bottom-0.5 rounded bg-black/80 px-1 text-[10px] font-semibold text-white">
-                {historyPhotos.length}
-              </span>
-            )}
-          </button>
+        <div className="mx-auto grid max-w-xl grid-cols-[1fr_auto_1fr] items-center gap-3">
+          {/* Left Zone: History Gallery + (Hidden unless logged in) Edit Stamp */}
+          <div className="flex items-center justify-start gap-2.5 sm:gap-3">
+            <button
+              type="button"
+              onClick={() => setIsGalleryOpen(true)}
+              aria-label={`Buka galeri riwayat (${historyPhotos.length} foto)`}
+              className="relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/15 bg-[#0b0d10] text-slate-200 transition-colors hover:border-white/35"
+            >
+              {latestThumbUrl ? (
+                <img
+                  src={latestThumbUrl}
+                  alt="Foto terakhir"
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <ImageIcon className="h-5 w-5 text-slate-400" />
+              )}
+              {historyPhotos.length > 0 && (
+                <span className="absolute right-0.5 bottom-0.5 rounded bg-black/80 px-1 text-[10px] font-semibold text-white">
+                  {historyPhotos.length}
+                </span>
+              )}
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setIsEditOpen(true)}
-            aria-label="Edit stamp lokasi dan waktu"
-            title="Edit lokasi, waktu, badge, dan catatan stamp"
-            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-white/12 bg-[#0b0d10] px-3 text-xs font-medium text-slate-200 transition-colors hover:bg-white/10"
-          >
-            <SlidersHorizontal className="h-4 w-4 text-slate-300" />
-            <span className="hidden sm:inline">Edit Stamp</span>
-          </button>
+            {editAuth.canEdit && (
+              <button
+                type="button"
+                onClick={() => setIsEditOpen(true)}
+                aria-label="Edit stamp lokasi dan waktu"
+                title="Edit lokasi, waktu, badge, dan catatan stamp"
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-white/12 bg-[#0b0d10] px-3 text-xs font-medium text-slate-200 transition-colors hover:bg-white/10"
+              >
+                <SlidersHorizontal className="h-4 w-4 text-slate-300" />
+                <span className="hidden sm:inline">Edit Stamp</span>
+              </button>
+            )}
+          </div>
 
+          {/* Center Zone: Always-Centered Shutter Button */}
           <button
             type="button"
             onClick={() => void handleCapturePhoto()}
@@ -677,59 +732,77 @@ export default function App() {
             <span className="h-full w-full rounded-full bg-white transition-colors group-hover:bg-slate-100 group-disabled:bg-slate-600" />
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              if (geo.isManualLocation) {
-                setIsEditOpen(true);
-              } else {
-                geo.refreshGps();
+          {/* Right Zone: Refresh GPS + Upload Photo */}
+          <div className="flex items-center justify-end gap-2.5 sm:gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                if (editAuth.canEdit && geo.isManualLocation) {
+                  setIsEditOpen(true);
+                } else {
+                  geo.refreshGps();
+                }
+              }}
+              aria-label="Perbarui lokasi GPS"
+              title={
+                editAuth.canEdit && geo.isManualLocation
+                  ? 'Sedang memakai lokasi manual, ketuk untuk ubah'
+                  : 'Segarkan lokasi GPS saat ini'
               }
-            }}
-            aria-label="Perbarui lokasi GPS"
-            title={
-              geo.isManualLocation
-                ? 'Sedang memakai lokasi manual, ketuk untuk ubah'
-                : 'Segarkan lokasi GPS saat ini'
-            }
-            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-white/12 bg-[#0b0d10] px-3 text-xs font-medium text-slate-200 transition-colors hover:bg-white/10"
-          >
-            <MapPin className="h-4 w-4 text-emerald-400" />
-            <span className="hidden sm:inline">Lokasi</span>
-          </button>
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-white/12 bg-[#0b0d10] px-3 text-xs font-medium text-slate-200 transition-colors hover:bg-white/10"
+            >
+              <MapPin className="h-4 w-4 text-emerald-400" />
+              <span className="hidden sm:inline">Lokasi</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={isProcessingUpload}
-            aria-label="Unggah foto dari galeri"
-            title="Unggah foto dari galeri untuk diberi stamp"
-            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-[#0b0d10] text-slate-100 transition-colors hover:border-emerald-400/60 hover:bg-[#1a222d] disabled:opacity-50"
-          >
-            <Upload className="h-5 w-5" />
-          </button>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={isProcessingUpload}
+              aria-label="Unggah foto dari galeri"
+              title="Unggah foto dari galeri untuk diberi stamp"
+              className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-[#0b0d10] text-slate-100 transition-colors hover:border-emerald-400/60 hover:bg-[#1a222d] disabled:opacity-50"
+            >
+              <Upload className="h-5 w-5" />
+            </button>
+          </div>
         </div>
       </footer>
 
-      <EditStampDrawer
-        open={isEditOpen}
-        config={stampConfig}
-        allowResetLiveGps
-        onClose={() => setIsEditOpen(false)}
-        onResetToLiveGps={geo.resetToLiveGps}
-        onApply={(next) => {
-          if (next.isManualLocation) {
-            geo.applyManualLocation(next.location);
-          }
-          if (next.isManualTime) {
-            clock.setManualTime(next.timestamp, next.timezoneOffsetMinutes);
-          } else {
-            clock.resetToAutoTime();
-          }
-          setBadgeText(next.badgeText);
-          setNoteText(next.noteText);
-          setLanguage(next.language);
-        }}
+      {editAuth.canEdit && (
+        <EditStampDrawer
+          open={isEditOpen}
+          config={stampConfig}
+          allowResetLiveGps
+          onClose={() => setIsEditOpen(false)}
+          onResetToLiveGps={geo.resetToLiveGps}
+          onLogout={() => {
+            void editAuth.logout();
+            setIsEditOpen(false);
+          }}
+          onApply={(next) => {
+            if (next.isManualLocation) {
+              geo.applyManualLocation(next.location);
+            }
+            if (next.isManualTime) {
+              clock.setManualTime(next.timestamp, next.timezoneOffsetMinutes);
+            } else {
+              clock.resetToAutoTime();
+            }
+            setBadgeText(next.badgeText);
+            setNoteText(next.noteText);
+            setLanguage(next.language);
+          }}
+        />
+      )}
+
+      <EditLoginModal
+        open={isLoginOpen && !editAuth.canEdit}
+        isSubmitting={editAuth.isSubmitting}
+        error={editAuth.error}
+        onSubmit={editAuth.login}
+        onClose={() => setIsLoginOpen(false)}
+        onClearError={editAuth.clearError}
       />
 
       <PhotoPreviewModal
@@ -737,6 +810,7 @@ export default function App() {
         deviceFolderName={deviceFolderName}
         autoSyncEnabled={deviceProfile.autoSyncEnabled}
         driveConfigured={driveConfigured}
+        canEditStamp={editAuth.canEdit}
         onClose={() => setPreviewSession(null)}
         onHistoryChanged={reloadHistory}
       />
