@@ -34,25 +34,30 @@ self.addEventListener('activate', (event) => {
 
       if (!shouldReload) return;
 
-      const windowClients = await self.clients.matchAll({
-        type: 'window',
-        includeUncontrolled: true,
-      });
-
-      for (const client of windowClients) {
-        try {
-          client.postMessage({ type: 'GEO_CAM_FORCE_RELOAD' });
-        } catch {
-          // Ignore postMessage failure on closing tabs
-        }
-        if ('navigate' in client && client.url) {
-          try {
-            await client.navigate(client.url);
-          } catch {
-            // Fallback to postMessage on browsers restricting client.navigate
-          }
-        }
-      }
+      // Schedule outside activate's waitUntil so the SW finishes transitioning to
+      // "activated" before triggering client.navigate (avoids Chromium activation deadlock).
+      self.setTimeout(() => {
+        self.clients
+          .matchAll({
+            type: 'window',
+            includeUncontrolled: true,
+          })
+          .then((windowClients) => {
+            for (const client of windowClients) {
+              try {
+                client.postMessage({ type: 'GEO_CAM_FORCE_RELOAD' });
+              } catch {
+                // Ignore postMessage failure on closing tabs
+              }
+              if ('navigate' in client && client.url) {
+                Promise.resolve(client.navigate(client.url)).catch(() => {
+                  // Fallback to postMessage on browsers restricting client.navigate
+                });
+              }
+            }
+          })
+          .catch(() => {});
+      }, 150);
     })()
   );
 });
